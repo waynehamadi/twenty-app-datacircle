@@ -1,5 +1,6 @@
 # Installs the app on Twenty's own all-in-one image as a workspace does (published to the server's registry, then installed),
-# and calls each function live by every path: the CLI, Twenty's own run, its MCP server, a workflow and the AI chat.
+# and calls each function live by every path: Twenty's own run, its MCP server, a workflow and the AI chat. (`twenty app exec`
+# needs a browser sign-in, no token: it calls the same executeOneLogicFunction that test/live.mjs calls as the seeded user.)
 name: Live test
 
 on:
@@ -63,13 +64,6 @@ jobs:
         run: |
           twenty app publish --private --no-input
           twenty app install --no-input
-
-      - name: Each function by the CLI
-        run: |
-          twenty app exec --name datacircle-list-apis --payload '{"query":"email finder","limit":3}'
-          twenty app exec --name datacircle-best-plans --payload '{"slug":"email-finder","limit":3}'
-          twenty app exec --name datacircle-search-plans --payload '{"query":"bright data","sort":"price","limit":3}'
-          twenty app exec --name datacircle-get-provider --payload '{"slug":"Bright Data"}'
 
       - name: Each function by Twenty's own run, its MCP server, a workflow and the AI chat
         env:
