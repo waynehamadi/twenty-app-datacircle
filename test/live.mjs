@@ -168,6 +168,10 @@ async function workflow(ids) {
   }
 }
 
+// The chat calls a tool by its own name, or by execute_tool with the tool's name in its input (after learn_tools).
+const toolOf = (part) => (part.toolName === 'execute_tool' ? part.toolInput?.toolName : part.toolName);
+const ourTool = (part) => toolOf(part)?.startsWith('app_datacircle_') ?? false;
+
 async function chat() {
   const { createChatThread } = await gql('/metadata', 'mutation { createChatThread { id } }');
   const threadId = createChatThread.id;
@@ -189,7 +193,7 @@ async function chat() {
     );
     messages = data.chatMessages;
     const parts = messages.filter((m) => m.role === 'assistant').flatMap((m) => m.parts);
-    const used = parts.some((p) => p.toolName?.startsWith('app_datacircle_') && p.toolOutput);
+    const used = parts.some((p) => ourTool(p) && p.toolOutput);
     const last = parts.at(-1);
     if (used && last?.type === 'text' && last.textContent) break;
     if (parts.some((p) => p.errorMessage)) break;
@@ -198,11 +202,11 @@ async function chat() {
   for (const part of parts.filter((p) => p.toolName)) {
     console.log(`  tool ${part.toolName} ${part.state ?? ''} input ${short(part.toolInput)} output ${short(part.toolOutput)}`);
   }
-  const ours = parts.filter((p) => p.toolName?.startsWith('app_datacircle_'));
+  const ours = parts.filter(ourTool);
   check(
     ours.some((p) => p.toolOutput && p.toolOutput.success !== false && !p.errorMessage),
     `the AI chat on ${MODEL} calls the Datacircle tools`,
-    ours.map((p) => p.toolName).join(', '),
+    ours.map((p) => toolOf(p)).join(', '),
   );
   const answer = parts.filter((p) => p.type === 'text').map((p) => p.textContent).join('\n');
   console.log(`  answer: ${answer.slice(0, 1500)}`);
