@@ -1,0 +1,81 @@
+# Installs the app on Twenty's own all-in-one image as a workspace does (published to the server's registry, then installed),
+# and calls each function live by every path: the CLI, Twenty's own run, its MCP server, a workflow and the AI chat.
+name: Live test
+
+on:
+  workflow_dispatch:
+    inputs:
+      twenty-version:
+        description: twentycrm/twenty-app-dev tag
+        default: v2.65.1
+
+permissions:
+  contents: read
+
+env:
+  TWENTY_API_URL: http://localhost:2021
+  # The seeded admin's token, as twentyhq/twenty/.github/actions/spawn-twenty-app-dev-test gives it.
+  TWENTY_API_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIyMDIwMjAyMC05ZTNiLTQ2ZDQtYTU1Ni04OGI5ZGRjMmIwMzQiLCJ1c2VySWQiOiIyMDIwMjAyMC05ZTNiLTQ2ZDQtYTU1Ni04OGI5ZGRjMmIwMzQiLCJ3b3Jrc3BhY2VJZCI6IjIwMjAyMDIwLTFjMjUtNGQwMi1iZjI1LTZhZWNjZjdlYTQxOSIsIndvcmtzcGFjZU1lbWJlcklkIjoiMjAyMDIwMjAtMDY4Ny00YzQxLWI3MDctZWQxYmZjYTk3MmE3IiwidXNlcldvcmtzcGFjZUlkIjoiMjAyMDIwMjAtOWUzYi00NmQ0LWE1NTYtODhiOWRkYzJiMDM1IiwidHlwZSI6IkFDQ0VTUyIsImF1dGhQcm92aWRlciI6InBhc3N3b3JkIiwiaWF0IjoxNzM1Njg5NjAwLCJleHAiOjQ4OTE0NDk2MDB9.Ow8z-Dptg4LDiO2nApu5UQcX2a-gXdu_McalWs7Pgt8
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Start Twenty
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          docker run -d --name twenty -p 2021:2021 \
+            -e NODE_PORT=2021 -e SERVER_URL=http://localhost:2021 \
+            -e MARKETPLACE_CATALOG_SYNC_CRON_ENABLED=false \
+            -e API_RATE_LIMITING_SHORT_LIMIT=100000 -e API_RATE_LIMITING_LONG_LIMIT=100000 \
+            -e APPLICATION_API_RATE_LIMITING_LIMIT=100000 \
+            -e ANTHROPIC_API_KEY \
+            twentycrm/twenty-app-dev:${{ inputs.twenty-version }}
+          for i in $(seq 1 100); do curl -sf http://localhost:2021/healthz >/dev/null && break; sleep 3; done
+          curl -sf http://localhost:2021/healthz
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: yarn
+
+      - name: Install Twenty CLI
+        run: npm install -g twenty@2.65.0
+
+      - name: Install dependencies
+        run: yarn install --immutable
+
+      - name: Lint, typecheck, unit tests
+        run: yarn lint && yarn typecheck && yarn test:unit
+
+      - name: Sign in
+        run: echo "$TWENTY_API_KEY" | twenty auth login --url "$TWENTY_API_URL" --with-token --no-input
+
+      - name: Publish to the server's registry and install
+        run: |
+          twenty app publish --private --no-input
+          twenty app install --no-input
+
+      - name: Each function by the CLI
+        run: |
+          twenty app exec --name datacircle-list-apis --payload '{"query":"email finder","limit":3}'
+          twenty app exec --name datacircle-best-plans --payload '{"slug":"email-finder","limit":3}'
+          twenty app exec --name datacircle-search-plans --payload '{"query":"bright data","sort":"price","limit":3}'
+          twenty app exec --name datacircle-get-provider --payload '{"slug":"Bright Data"}'
+
+      - name: Each function by Twenty's own run, its MCP server, a workflow and the AI chat
+        env:
+          TWENTY_AI_MODEL: anthropic/claude-haiku-5-5
+        run: node test/live.mjs
+
+      - name: Twenty's logs
+        if: always()
+        run: docker logs twenty 2>&1 | grep -iE "datacircle|logic.?function|error|anthropic" | tail -120
