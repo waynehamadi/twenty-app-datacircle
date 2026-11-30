@@ -1,4 +1,5 @@
-# Installs the app on Twenty's own all-in-one image as a workspace does (published to the server's registry, then installed),
+# Installs the app on Twenty's own all-in-one image as a workspace does (source server: published to the server's registry;
+# source npm: the version on npm, as the server's marketplace catalog syncs it), then installed,
 # and calls each function live by every path: Twenty's own run, its MCP server, a workflow and the AI chat. (`twenty app exec`
 # needs a browser sign-in, no token: it calls the same executeOneLogicFunction that test/live.mjs calls as the seeded user.)
 name: Live test
@@ -9,6 +10,11 @@ on:
       twenty-version:
         description: twentycrm/twenty-app-dev tag
         default: v2.65.1
+      source:
+        description: server (this commit, published to the server) or npm (the version on npm, through the catalog)
+        default: server
+        type: choice
+        options: [server, npm]
 
 permissions:
   contents: read
@@ -31,7 +37,7 @@ jobs:
         run: |
           docker run -d --name twenty -p 2021:2021 \
             -e NODE_PORT=2021 -e SERVER_URL=http://localhost:2021 \
-            -e MARKETPLACE_CATALOG_SYNC_CRON_ENABLED=false \
+            -e MARKETPLACE_CATALOG_SYNC_CRON_ENABLED=${{ inputs.source == 'npm' }} \
             -e API_RATE_LIMITING_SHORT_LIMIT=100000 -e API_RATE_LIMITING_LONG_LIMIT=100000 \
             -e APPLICATION_API_RATE_LIMITING_LIMIT=100000 \
             -e ANTHROPIC_API_KEY \
@@ -61,15 +67,24 @@ jobs:
         run: echo "$TWENTY_API_KEY" | twenty auth login --url "$TWENTY_API_URL" --with-token --no-input
 
       - name: Publish to the server's registry and install
+        if: inputs.source == 'server'
         run: |
           twenty app publish --private --no-input
           twenty app install --no-input
 
+      - name: Install the version on npm, once the catalog synced it
+        if: inputs.source == 'npm'
+        run: |
+          id=$(node -e "console.log(require('fs').readFileSync('src/constants/universal-identifiers.ts','utf8').match(/APPLICATION_UNIVERSAL_IDENTIFIER\s*=\s*'([^']+)'/)[1])")
+          for i in $(seq 1 40); do twenty app install --universal-identifier "$id" --no-input && exit 0; sleep 15; done
+          exit 1
+
       - name: Each function by Twenty's own run, its MCP server, a workflow and the AI chat
         env:
-          TWENTY_AI_MODEL: anthropic/claude-haiku-5-5
+          # No key, no chat: the run skips it.
+          TWENTY_AI_MODEL: ${{ secrets.ANTHROPIC_API_KEY != '' && 'anthropic/claude-haiku-5-5' || '' }}
         run: node test/live.mjs
 
       - name: Twenty's logs
         if: always()
-        run: docker logs twenty 2>&1 | grep -iE "datacircle|logic.?function|error|anthropic" | tail -120
+        run: docker logs twenty 2>&1 | grep -iE "datacircle|catalog|error|anthropic" | grep -v InstanceLoader | tail -120
